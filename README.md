@@ -90,14 +90,16 @@ Mở file `index.html` bằng bất kỳ trình duyệt hiện đại nào (Chro
 
 ```javascript
 const CONFIG = {
-    // 1. API Key:
-    API_KEY: "sk-xt-8e4a9267a1c801524fbf3ec6fb2bc8262dae92b36fb53213",
+    // 1. API Key (Google Gemini API):
+    API_KEY: "AQ.Ab8RN6LCeR0Jpa82T-4RQmywui8fFf8Kf3Iufef7azPDTb9zzQ",
 
     // 2. Tên mô hình AI:
-    MODEL: "mistralai/mistral-medium-3.5",
+    MODEL: "gemini-3.5-flash",
 
-    // 3. Base URL endpoint (chuẩn OpenAI API):
-    BASE_URL: "https://api.xkiro.com/v1"
+    // 3. Base URL endpoint (chuẩn OpenAI API từ Google Generative Language):
+    BASE_URL: "https://generativelanguage.googleapis.com/v1beta/openai"
+};
+```
 };
 ```
 Cả **Trợ lý MATH-SAFE AI** và **Phân hệ Chấm điểm tự luận** sẽ tự động nhận cấu hình này từ tệp cấu hình duy nhất.

@@ -14,6 +14,13 @@ const App = {
     currentMathStep: 'Nhận diện',
     currentSupportLevel: 'M1',
 
+    // Dữ liệu cho tính năng Chụp ảnh và Giọng nói Chatbot
+    chatAttachedImage: null,
+    chatMediaStream: null,
+    chatCameraFacing: 'environment',
+    voiceRecognition: null,
+    isListeningVoice: false,
+
     init() {
         this.setupTheme();
         this.setupMainTabs();
@@ -141,7 +148,7 @@ const App = {
     },
 
     // =========================================================================
-    // TRỢ LÝ SƯ PHẠM MATH-SAFE AI CHATBOT
+    // TRỢ LÝ SƯ PHẠM MATH-SAFE AI CHATBOT (CHỤP ẢNH & GIỌNG NÓI)
     // =========================================================================
     setupChatbot() {
         const toggleBtn = document.getElementById('chatbot-toggle-btn');
@@ -150,6 +157,27 @@ const App = {
         const input = document.getElementById('chat-input');
         const sendBtn = document.getElementById('btn-send-chat');
         const chips = document.querySelectorAll('.chip-btn');
+
+        // Các nút Chụp ảnh & Tải ảnh & Giọng nói
+        const btnCamera = document.getElementById('btn-camera-chat');
+        const btnUploadImg = document.getElementById('btn-upload-img-chat');
+        const chatFileInput = document.getElementById('chat-file-input');
+        const btnMic = document.getElementById('btn-mic-chat');
+
+        // Khay xem trước ảnh đính kèm
+        const previewTray = document.getElementById('chat-image-preview-tray');
+        const previewThumb = document.getElementById('chat-preview-thumb');
+        const previewName = document.getElementById('chat-preview-name');
+        const btnRemoveImg = document.getElementById('btn-remove-chat-img');
+
+        // Modal Camera
+        const cameraModal = document.getElementById('chat-camera-modal');
+        const cameraVideo = document.getElementById('chat-camera-video');
+        const cameraCanvas = document.getElementById('chat-camera-canvas');
+        const btnCloseCam = document.getElementById('btn-close-camera');
+        const btnCancelCam = document.getElementById('btn-cancel-camera');
+        const btnSnapCam = document.getElementById('btn-snap-camera');
+        const btnSwitchCam = document.getElementById('btn-switch-camera');
 
         if (toggleBtn && panel) {
             toggleBtn.onclick = () => {
@@ -163,14 +191,20 @@ const App = {
         if (closeBtn && panel) {
             closeBtn.onclick = () => {
                 panel.classList.remove('open');
+                this.stopChatCamera();
+                this.stopVoiceRecognition();
             };
         }
 
+        // Gửi tin nhắn
         const handleSend = () => {
             const query = input.value.trim();
-            if (!query) return;
+            const attachedImg = this.chatAttachedImage ? this.chatAttachedImage.dataUrl : null;
+            if (!query && !attachedImg) return;
+
             input.value = '';
-            this.sendChatMessage(query);
+            this.clearChatImageAttachment();
+            this.sendChatMessage(query, attachedImg);
         };
 
         if (sendBtn) sendBtn.onclick = handleSend;
@@ -187,6 +221,68 @@ const App = {
             };
         });
 
+        // --- 1. TẢI ẢNH TỪ MÁY CHO CHATBOT ---
+        if (btnUploadImg && chatFileInput) {
+            btnUploadImg.onclick = () => chatFileInput.click();
+            chatFileInput.onchange = (e) => {
+                if (e.target.files && e.target.files[0]) {
+                    const file = e.target.files[0];
+                    if (!file.type.startsWith('image/')) {
+                        if (typeof window.showToast === 'function') window.showToast('Vui lòng chọn tệp hình ảnh!', 'error');
+                        return;
+                    }
+                    const reader = new FileReader();
+                    reader.onload = (evt) => {
+                        this.chatAttachedImage = {
+                            dataUrl: evt.target.result,
+                            name: file.name
+                        };
+                        if (previewThumb) previewThumb.src = evt.target.result;
+                        if (previewName) previewName.innerText = file.name;
+                        if (previewTray) previewTray.style.display = 'block';
+                    };
+                    reader.readAsDataURL(file);
+                }
+            };
+        }
+
+        // Gỡ ảnh đính kèm
+        if (btnRemoveImg) {
+            btnRemoveImg.onclick = () => {
+                this.clearChatImageAttachment();
+            };
+        }
+
+        // --- 2. CHỤP ẢNH TỪ CAMERA TRỰC TIẾP ---
+        if (btnCamera) {
+            btnCamera.onclick = () => {
+                this.openChatCamera();
+            };
+        }
+
+        if (btnCloseCam) btnCloseCam.onclick = () => this.stopChatCamera();
+        if (btnCancelCam) btnCancelCam.onclick = () => this.stopChatCamera();
+
+        if (btnSwitchCam) {
+            btnSwitchCam.onclick = () => {
+                this.chatCameraFacing = this.chatCameraFacing === 'environment' ? 'user' : 'environment';
+                this.startCameraStream();
+            };
+        }
+
+        if (btnSnapCam) {
+            btnSnapCam.onclick = () => {
+                this.captureCameraSnapshot();
+            };
+        }
+
+        // --- 3. NHẬP BẰNG GIỌNG NÓI (SPEECH-TO-TEXT) ---
+        if (btnMic) {
+            btnMic.onclick = () => {
+                this.toggleVoiceRecognition(btnMic, input);
+            };
+        }
+
         // Cửa sổ toàn cục hỗ trợ mở từ bên ngoài
         window.openMathSafeChatbot = (initialQuestion = '') => {
             panel.classList.add('open');
@@ -197,31 +293,217 @@ const App = {
         };
     },
 
-    sendChatMessage(text) {
-        this.appendChatBubble('user', text);
-        this.generateMathSafeResponse(text);
+    clearChatImageAttachment() {
+        this.chatAttachedImage = null;
+        const previewTray = document.getElementById('chat-image-preview-tray');
+        const chatFileInput = document.getElementById('chat-file-input');
+        if (previewTray) previewTray.style.display = 'none';
+        if (chatFileInput) chatFileInput.value = '';
     },
 
-    appendChatBubble(sender, text, tag = '') {
+    // Quản lý Camera Chatbot
+    async openChatCamera() {
+        const cameraModal = document.getElementById('chat-camera-modal');
+        if (cameraModal) cameraModal.style.display = 'flex';
+        await this.startCameraStream();
+    },
+
+    async startCameraStream() {
+        const video = document.getElementById('chat-camera-video');
+        if (!video) return;
+
+        // Dừng stream cũ nếu có
+        if (this.chatMediaStream) {
+            this.chatMediaStream.getTracks().forEach(t => t.stop());
+            this.chatMediaStream = null;
+        }
+
+        try {
+            const constraints = {
+                video: {
+                    facingMode: this.chatCameraFacing,
+                    width: { ideal: 1280 },
+                    height: { ideal: 720 }
+                },
+                audio: false
+            };
+            const stream = await navigator.mediaDevices.getUserMedia(constraints);
+            this.chatMediaStream = stream;
+            video.srcObject = stream;
+            await video.play();
+        } catch (err) {
+            console.warn('Lỗi mở camera:', err);
+            // Thử lại không cần facingMode
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                this.chatMediaStream = stream;
+                video.srcObject = stream;
+                await video.play();
+            } catch (fallbackErr) {
+                alert('Không thể mở camera thiết bị: ' + (fallbackErr.message || 'Chưa cấp quyền truy cập camera!'));
+                this.stopChatCamera();
+            }
+        }
+    },
+
+    stopChatCamera() {
+        const cameraModal = document.getElementById('chat-camera-modal');
+        if (cameraModal) cameraModal.style.display = 'none';
+        if (this.chatMediaStream) {
+            this.chatMediaStream.getTracks().forEach(t => t.stop());
+            this.chatMediaStream = null;
+        }
+    },
+
+    captureCameraSnapshot() {
+        const video = document.getElementById('chat-camera-video');
+        const canvas = document.getElementById('chat-camera-canvas');
+        const previewTray = document.getElementById('chat-image-preview-tray');
+        const previewThumb = document.getElementById('chat-preview-thumb');
+        const previewName = document.getElementById('chat-preview-name');
+
+        if (!video || !canvas) return;
+
+        const w = video.videoWidth || 640;
+        const h = video.videoHeight || 480;
+        canvas.width = w;
+        canvas.height = h;
+
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(video, 0, 0, w, h);
+
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+        const fileName = `chup_camera_${Date.now().toString().slice(-4)}.jpg`;
+
+        this.chatAttachedImage = {
+            dataUrl: dataUrl,
+            name: fileName
+        };
+
+        if (previewThumb) previewThumb.src = dataUrl;
+        if (previewName) previewName.innerText = fileName;
+        if (previewTray) previewTray.style.display = 'block';
+
+        this.stopChatCamera();
+    },
+
+    // Quản lý Nhận diện giọng nói (Speech-to-Text)
+    toggleVoiceRecognition(btnMic, input) {
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognition) {
+            alert('Trình duyệt hiện tại chưa hỗ trợ Web Speech API nhận diện giọng nói. Bạn vui lòng sử dụng Google Chrome, Edge hoặc Safari!');
+            return;
+        }
+
+        if (this.isListeningVoice) {
+            this.stopVoiceRecognition();
+            return;
+        }
+
+        try {
+            const recognition = new SpeechRecognition();
+            recognition.lang = 'vi-VN'; // Tiếng Việt
+            recognition.continuous = false;
+            recognition.interimResults = true;
+
+            recognition.onstart = () => {
+                this.isListeningVoice = true;
+                btnMic.classList.add('listening');
+                btnMic.title = 'Đang nghe... Bấm để dừng';
+                input.placeholder = 'Đang lắng nghe bạn nói tiếng Việt...';
+            };
+
+            recognition.onresult = (event) => {
+                let transcript = '';
+                for (let i = event.resultIndex; i < event.results.length; ++i) {
+                    transcript += event.results[i][0].transcript;
+                }
+                if (transcript) {
+                    input.value = transcript;
+                }
+            };
+
+            recognition.onerror = (event) => {
+                console.warn('Lỗi nhận diện giọng nói:', event.error);
+                this.stopVoiceRecognition();
+            };
+
+            recognition.onend = () => {
+                this.stopVoiceRecognition();
+            };
+
+            this.voiceRecognition = recognition;
+            recognition.start();
+
+        } catch (err) {
+            console.error('Không thể kích hoạt nhận diện giọng nói:', err);
+            this.stopVoiceRecognition();
+        }
+    },
+
+    stopVoiceRecognition() {
+        this.isListeningVoice = false;
+        const btnMic = document.getElementById('btn-mic-chat');
+        const input = document.getElementById('chat-input');
+        if (btnMic) {
+            btnMic.classList.remove('listening');
+            btnMic.title = 'Nhập bằng giọng nói (Voice Speech-to-Text)';
+        }
+        if (input) {
+            input.placeholder = 'Nhập câu hỏi hoặc nói vào micro...';
+        }
+        if (this.voiceRecognition) {
+            try { this.voiceRecognition.stop(); } catch (e) {}
+            this.voiceRecognition = null;
+        }
+    },
+
+    sendChatMessage(text, imageDataUrl = null) {
+        this.appendChatBubble('user', text, '', imageDataUrl);
+        this.generateMathSafeResponse(text, imageDataUrl);
+    },
+
+    appendChatBubble(sender, text, tag = '', imageDataUrl = null) {
         const container = document.getElementById('chat-messages');
         if (!container) return;
 
         const bubble = document.createElement('div');
         bubble.className = `chat-bubble ${sender}`;
 
+        let imgHtml = '';
+        if (imageDataUrl) {
+            imgHtml = `<img src="${imageDataUrl}" class="chat-msg-img" alt="Ảnh bài tập" onclick="window.open('${imageDataUrl}')" title="Nhấn để phóng to">`;
+        }
+
         if (sender === 'bot') {
             const tagHtml = tag ? `<span class="math-tag">${tag}</span>` : '';
-            bubble.innerHTML = `${tagHtml}<p>${text}</p>`;
+            const ttsBtn = `<button class="btn-tts-speak" title="Nghe đọc gợi ý"><i class="fas fa-volume-up"></i></button>`;
+            bubble.innerHTML = `${tagHtml}${ttsBtn}${imgHtml}<p>${text}</p>`;
+
+            // Xử lý đọc phát âm khi bấm loa
+            const ttsElem = bubble.querySelector('.btn-tts-speak');
+            if (ttsElem) {
+                ttsElem.onclick = () => {
+                    const cleanText = text.replace(/<[^>]*>?/gm, '');
+                    if ('speechSynthesis' in window) {
+                        window.speechSynthesis.cancel();
+                        const utter = new SpeechSynthesisUtterance(cleanText);
+                        utter.lang = 'vi-VN';
+                        utter.rate = 1.0;
+                        window.speechSynthesis.speak(utter);
+                    }
+                };
+            }
         } else {
-            bubble.innerText = text;
+            bubble.innerHTML = `${imgHtml}<div>${text || '<i>[Đã gửi ảnh bài toán]</i>'}</div>`;
         }
 
         container.appendChild(bubble);
         container.scrollTop = container.scrollHeight;
     },
 
-    // Phản hồi sư phạm theo chuẩn MATH-SAFE AI (Nhận diện -> Kết nối -> Lựa chọn -> Thực hiện -> Kiểm tra -> Mở rộng)
-    async generateMathSafeResponse(userInput) {
+    // Phản hồi sư phạm theo chuẩn MATH-SAFE AI
+    async generateMathSafeResponse(userInput, imageDataUrl = null) {
         const container = document.getElementById('chat-messages');
         const typingBubble = document.createElement('div');
         typingBubble.className = 'chat-bubble bot';
@@ -229,13 +511,12 @@ const App = {
         container.appendChild(typingBubble);
         container.scrollTop = container.scrollHeight;
 
-        // Lấy API Key từ file config.js hoặc localStorage
-        const apiKey = (window.CONFIG && (window.CONFIG.API_KEY || window.CONFIG.GEMINI_API_KEY)) || localStorage.getItem('ai_api_key') || localStorage.getItem('gemini_api_key');
+        // Lấy API Key từ config.js (ưu tiên tối cao) hoặc localStorage
+        const apiKey = (window.CONFIG && (window.CONFIG.API_KEY || window.CONFIG.GEMINI_API_KEY)) || localStorage.getItem('gemini_api_key') || localStorage.getItem('ai_api_key');
 
-        // Nếu có API Key, dùng AI với System Prompt chuẩn của MATH-SAFE AI
         if (apiKey) {
             try {
-                const aiResponse = await this.callAIChat(userInput, apiKey);
+                const aiResponse = await this.callAIChat(userInput, apiKey, imageDataUrl);
                 typingBubble.remove();
                 this.appendChatBubble('bot', aiResponse, 'Gợi mở MATH-SAFE AI');
                 return;
@@ -244,16 +525,24 @@ const App = {
             }
         }
 
-        // Chế độ sư phạm cục bộ chuẩn hóa theo tài liệu docx
+        // Chế độ sư phạm cục bộ chuẩn hóa
         setTimeout(() => {
             typingBubble.remove();
-            const response = this.getRuleBasedMathResponse(userInput);
+            let response = null;
+            if (imageDataUrl) {
+                response = {
+                    stage: 'Nhận diện ảnh (M1)',
+                    text: 'Mình đã nhận được hình ảnh bài toán của bạn! Trước hết hãy cho mình biết: Đề bài yêu cầu chứng minh đường song song mặt phẳng hay tìm giao tuyến/giao điểm?'
+                };
+            } else {
+                response = this.getRuleBasedMathResponse(userInput || '');
+            }
             this.appendChatBubble('bot', response.text, response.stage);
         }, 800);
     },
 
-    // Gọi AI API (OpenAI-compatible) kèm system prompt MATH-SAFE AI
-    async callAIChat(userText, key) {
+    // Gọi AI API (Google Gemini qua chuẩn OpenAI) kèm system prompt MATH-SAFE AI
+    async callAIChat(userText, key, imageDataUrl = null) {
         const systemInstruction = `
 Bạn là MATH-SAFE AI - trợ lý môn Toán THPT chuyên hình học không gian 11 SGK Kết nối tri thức.
 Mục tiêu của bạn KHÔNG PHẢI LÀM BÀI THAY người dùng, mà giúp người dùng từng bước phát triển tư duy giải quyết vấn đề toán học qua câu hỏi gợi mở, phản hồi chẩn đoán và tự kiểm chứng.
@@ -267,13 +556,33 @@ NGUYÊN TẮC:
 - Thực hiện: Bước tiếp theo người dùng làm gì?
 - Kiểm tra: Kết quả có thỏa điều kiện không?
 - Mở rộng: Có cách khác không? Rút ra điều gì?
-4. Khi được hỏi "ai tạo ra bạn", hãy trả lời: "Tôi được tạo ra bởi nhóm nghiên cứu".
-5. Ngôn ngữ ngắn, rõ, chuẩn sư phạm Việt Nam. Mỗi câu trả lời dưới 80 từ, tập trung vào 1 câu hỏi gợi mở.
+4. Nếu học sinh gửi hình ảnh chụp bài toán hoặc hình vẽ: Hãy quan sát kỹ các đỉnh, đường nét đứt nét liền trong hình để đặt câu hỏi gợi ý phù hợp.
+5. Khi được hỏi "ai tạo ra bạn", hãy trả lời: "Tôi được tạo ra bởi nhóm nghiên cứu".
+6. Ngôn ngữ ngắn, rõ, chuẩn sư phạm Việt Nam. Mỗi câu trả lời dưới 80 từ, tập trung vào 1 câu hỏi gợi mở.
         `;
 
-        const selectedModel = (window.CONFIG && (window.CONFIG.MODEL || window.CONFIG.GEMINI_MODEL)) || localStorage.getItem('ai_model') || 'mistralai/mistral-medium-3.5';
-        const apiBase = (window.CONFIG && (window.CONFIG.BASE_URL || window.CONFIG.GEMINI_ENDPOINT)) || 'https://api.xkiro.com/v1';
+        const selectedModel = (window.CONFIG && (window.CONFIG.MODEL || window.CONFIG.GEMINI_MODEL)) || 'gemini-3.5-flash';
+        const apiBase = (window.CONFIG && (window.CONFIG.BASE_URL || window.CONFIG.GEMINI_ENDPOINT)) || 'https://generativelanguage.googleapis.com/v1beta/openai';
         const endpoint = `${apiBase.replace(/\/+$/, '')}/chat/completions`;
+
+        // Chuẩn bị nội dung gửi đi (có thể kèm ảnh)
+        let userContent = null;
+        if (imageDataUrl) {
+            userContent = [
+                {
+                    type: 'text',
+                    text: userText || 'Hãy xem hình ảnh bài toán này và đưa ra 1 câu hỏi gợi mở sư phạm giúp mình tự tìm ra hướng giải.'
+                },
+                {
+                    type: 'image_url',
+                    image_url: {
+                        url: imageDataUrl.startsWith('data:') ? imageDataUrl : `data:image/jpeg;base64,${imageDataUrl}`
+                    }
+                }
+            ];
+        } else {
+            userContent = userText;
+        }
 
         const resp = await fetch(endpoint, {
             method: 'POST',
@@ -285,7 +594,7 @@ NGUYÊN TẮC:
                 model: selectedModel,
                 messages: [
                     { role: 'system', content: systemInstruction },
-                    { role: 'user', content: userText }
+                    { role: 'user', content: userContent }
                 ],
                 temperature: 0.7
             })
