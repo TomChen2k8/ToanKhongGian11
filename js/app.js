@@ -20,6 +20,9 @@ const App = {
     chatCameraFacing: 'environment',
     voiceRecognition: null,
     isListeningVoice: false,
+    shouldListenVoice: false,
+    voiceBaseText: '',
+    voiceRestartTimer: null,
 
     init() {
         this.setupTheme();
@@ -201,6 +204,11 @@ const App = {
             const query = input.value.trim();
             const attachedImg = this.chatAttachedImage ? this.chatAttachedImage.dataUrl : null;
             if (!query && !attachedImg) return;
+
+            // Nếu micro đang bật, tắt micro khi người dùng bấm gửi
+            if (this.shouldListenVoice) {
+                this.stopVoiceRecognition(true);
+            }
 
             input.value = '';
             this.clearChatImageAttachment();
@@ -387,7 +395,7 @@ const App = {
         this.stopChatCamera();
     },
 
-    // Quản lý Nhận diện giọng nói (Speech-to-Text)
+    // Quản lý Nhận diện giọng nói (Speech-to-Text) - Chủ động Bật / Tắt theo người dùng
     toggleVoiceRecognition(btnMic, input) {
         const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (!SpeechRecognition) {
@@ -395,41 +403,95 @@ const App = {
             return;
         }
 
-        if (this.isListeningVoice) {
-            this.stopVoiceRecognition();
-            return;
+        if (this.shouldListenVoice) {
+            // Người dùng chủ động bấm TẮT micro
+            this.stopVoiceRecognition(true);
+            if (typeof window.showToast === 'function') {
+                window.showToast('Đã tắt micro nhận diện giọng nói.', 'info');
+            }
+        } else {
+            // Người dùng chủ động bấm BẬT micro
+            this.shouldListenVoice = true;
+            this.voiceBaseText = input.value.trim() ? input.value.trim() + ' ' : '';
+            this.startVoiceRecognition(btnMic, input);
+            if (typeof window.showToast === 'function') {
+                window.showToast('Đã bật micro. Bạn có thể nói liên tục, bấm lại nút micro khi muốn tắt.', 'info');
+            }
+        }
+    },
+
+    startVoiceRecognition(btnMic, input) {
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognition || !this.shouldListenVoice) return;
+
+        // Dọn dẹp session nhận diện cũ nếu đang chạy dở
+        if (this.voiceRecognition) {
+            try {
+                this.voiceRecognition.onend = null;
+                this.voiceRecognition.onerror = null;
+                this.voiceRecognition.stop();
+            } catch (e) {}
+            this.voiceRecognition = null;
         }
 
         try {
             const recognition = new SpeechRecognition();
-            recognition.lang = 'vi-VN'; // Tiếng Việt
-            recognition.continuous = false;
-            recognition.interimResults = true;
+            recognition.lang = 'vi-VN';         // Nhận diện tiếng Việt
+            recognition.continuous = true;      // Tiếp tục lắng nghe nhiều câu, không tự ngắt sau 1 câu
+            recognition.interimResults = true;   // Trả về kết quả trực tiếp khi đang nói
 
             recognition.onstart = () => {
                 this.isListeningVoice = true;
-                btnMic.classList.add('listening');
-                btnMic.title = 'Đang nghe... Bấm để dừng';
-                input.placeholder = 'Đang lắng nghe bạn nói tiếng Việt...';
+                if (btnMic) {
+                    btnMic.classList.add('listening');
+                    btnMic.title = 'Micro đang BẬT - Nhấn để TẮT micro';
+                    btnMic.innerHTML = '<i class="fas fa-microphone-lines"></i>';
+                }
+                if (input) {
+                    input.placeholder = 'Đang bật micro... Bấm lại vào nút micro để tắt';
+                }
             };
 
             recognition.onresult = (event) => {
-                let transcript = '';
+                let interimTranscript = '';
                 for (let i = event.resultIndex; i < event.results.length; ++i) {
-                    transcript += event.results[i][0].transcript;
+                    const trans = event.results[i][0].transcript;
+                    if (event.results[i].isFinal) {
+                        this.voiceBaseText += trans + ' ';
+                    } else {
+                        interimTranscript += trans;
+                    }
                 }
-                if (transcript) {
-                    input.value = transcript;
+                if (input) {
+                    input.value = (this.voiceBaseText + interimTranscript).trim();
                 }
             };
 
             recognition.onerror = (event) => {
-                console.warn('Lỗi nhận diện giọng nói:', event.error);
-                this.stopVoiceRecognition();
+                console.warn('Thông báo nhận diện giọng nói:', event.error);
+                // Các lỗi không do người dùng (như tạm im lặng no-speech hoặc gián đoạn mạng) sẽ KHÔNG tự tắt micro
+                if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+                    alert('Quyền truy cập micro bị từ chối. Vui lòng cấp quyền micro trên trình duyệt để sử dụng!');
+                    this.stopVoiceRecognition(false);
+                }
             };
 
             recognition.onend = () => {
-                this.stopVoiceRecognition();
+                this.isListeningVoice = false;
+                // QUAN TRỌNG: Nếu người dùng CHƯA bấm tắt, tự động duy trì kết nối lại để micro không tự tắt
+                if (this.shouldListenVoice) {
+                    if (input) {
+                        this.voiceBaseText = input.value.trim() ? input.value.trim() + ' ' : '';
+                    }
+                    clearTimeout(this.voiceRestartTimer);
+                    this.voiceRestartTimer = setTimeout(() => {
+                        if (this.shouldListenVoice) {
+                            this.startVoiceRecognition(btnMic, input);
+                        }
+                    }, 200);
+                } else {
+                    this.cleanupVoiceUI(btnMic, input);
+                }
             };
 
             this.voiceRecognition = recognition;
@@ -437,24 +499,44 @@ const App = {
 
         } catch (err) {
             console.error('Không thể kích hoạt nhận diện giọng nói:', err);
-            this.stopVoiceRecognition();
+            if (this.shouldListenVoice) {
+                clearTimeout(this.voiceRestartTimer);
+                this.voiceRestartTimer = setTimeout(() => {
+                    if (this.shouldListenVoice) {
+                        this.startVoiceRecognition(btnMic, input);
+                    }
+                }, 500);
+            }
         }
     },
 
-    stopVoiceRecognition() {
+    stopVoiceRecognition(userInitiated = true) {
+        this.shouldListenVoice = false;
         this.isListeningVoice = false;
+        clearTimeout(this.voiceRestartTimer);
+
+        if (this.voiceRecognition) {
+            try {
+                this.voiceRecognition.onend = null;
+                this.voiceRecognition.onerror = null;
+                this.voiceRecognition.stop();
+            } catch (e) {}
+            this.voiceRecognition = null;
+        }
+
         const btnMic = document.getElementById('btn-mic-chat');
         const input = document.getElementById('chat-input');
+        this.cleanupVoiceUI(btnMic, input);
+    },
+
+    cleanupVoiceUI(btnMic, input) {
         if (btnMic) {
             btnMic.classList.remove('listening');
-            btnMic.title = 'Nhập bằng giọng nói (Voice Speech-to-Text)';
+            btnMic.title = 'Bật micro để nói (Voice Speech-to-Text)';
+            btnMic.innerHTML = '<i class="fas fa-microphone"></i>';
         }
         if (input) {
             input.placeholder = 'Nhập câu hỏi hoặc nói vào micro...';
-        }
-        if (this.voiceRecognition) {
-            try { this.voiceRecognition.stop(); } catch (e) {}
-            this.voiceRecognition = null;
         }
     },
 
