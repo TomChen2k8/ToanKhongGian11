@@ -127,6 +127,13 @@ const Grading = {
         this.setupCropModal();
     },
 
+    getEffectiveApiKey() {
+        if (window.CONFIG && typeof window.CONFIG.getEffectiveApiKey === 'function') {
+            return window.CONFIG.getEffectiveApiKey();
+        }
+        return ((window.CONFIG && (window.CONFIG.API_KEY || window.CONFIG.GEMINI_API_KEY)) || '').trim();
+    },
+
     bindEvents(lessonId) {
         const dropZone = document.getElementById(`drop-zone-${lessonId}`);
         const fileInput = document.getElementById(`file-input-${lessonId}`);
@@ -563,6 +570,7 @@ const Grading = {
             return;
         }
 
+        const isSample = images.length > 0 && !!images[0].sampleType;
         const loadingDiv = document.getElementById(`loading-${lessonId}`);
         const resultDiv = document.getElementById(`result-${lessonId}`);
         const previewSection = document.getElementById(`preview-section-${lessonId}`);
@@ -573,16 +581,30 @@ const Grading = {
 
         try {
             let resultData = null;
-
-            // Lấy API Key từ config.js hoặc localStorage
-            const effectiveKey = (window.CONFIG && (window.CONFIG.API_KEY || window.CONFIG.GEMINI_API_KEY)) || localStorage.getItem('gemini_api_key') || localStorage.getItem('ai_api_key');
+            const effectiveKey = this.getEffectiveApiKey();
 
             if (effectiveKey) {
                 resultData = await this.callAIAPI(images, lessonId, effectiveKey);
-            } else {
-                // Giả lập thời gian suy nghĩ của AI nếu không có API key
-                await new Promise(r => setTimeout(r, 1600));
+                resultData.gradingSource = 'ai';
+            } else if (isSample) {
+                // Chỉ chạy chấm mô phỏng offline cho 3 bài mẫu có sẵn
+                await new Promise(r => setTimeout(r, 900));
                 resultData = this.getMockPedagogicalResult(lessonId, images);
+                resultData.gradingSource = 'mock';
+                resultData.sourceNote = 'Chế độ mô phỏng bài mẫu (Offline)';
+            } else {
+                // Ảnh thật do người dùng tải lên nhưng chưa có API Key trong config.js -> KHÔNG chấm giả cùng 1 con điểm 6.5!
+                loadingDiv.classList.remove('show');
+                previewSection.classList.add('show');
+                this.renderGradingError(
+                    resultDiv,
+                    lessonId,
+                    'Chưa cấu hình Google Gemini API Key',
+                    'Vui lòng kiểm tra cấu hình <code>API_KEY</code> trong tệp <code>js/config.js</code> để AI đọc và chấm chính xác bài làm của bạn.'
+                );
+                resultDiv.classList.add('show');
+                resultDiv.scrollIntoView({ behavior: 'smooth' });
+                return;
             }
 
             loadingDiv.classList.remove('show');
@@ -594,124 +616,221 @@ const Grading = {
             console.error('Lỗi khi gọi AI chấm điểm:', error);
             loadingDiv.classList.remove('show');
             previewSection.classList.add('show');
-            this.showToast(`Lỗi gọi Google Gemini API: ${error.message}. Chuyển sang chấm điểm sư phạm nội bộ.`, 'warning');
 
-            // Fallback chấm mô phỏng đa dạng (không cố định 9.25)
-            const mockData = this.getMockPedagogicalResult(lessonId, images);
-            this.renderGradingResult(resultDiv, mockData, lessonId);
-            resultDiv.classList.add('show');
-            resultDiv.scrollIntoView({ behavior: 'smooth' });
+            const errMsg = error && error.message ? error.message : 'Không thể kết nối Google Gemini API';
+            const isAuthErr = errMsg.includes('401') || errMsg.includes('403') || errMsg.includes('API key') || errMsg.includes('UNAUTHENTICATED');
+
+            if (isSample) {
+                this.showToast(`API gặp lỗi (${isAuthErr ? 'API Key không hợp lệ' : errMsg}). Đang hiển thị kết quả mô phỏng cho bài mẫu.`, 'warning');
+                const mockData = this.getMockPedagogicalResult(lessonId, images);
+                mockData.gradingSource = 'mock';
+                mockData.sourceNote = isAuthErr
+                    ? 'Chế độ mô phỏng bài mẫu (API Key trong config.js không hợp lệ)'
+                    : `Chế độ mô phỏng bài mẫu (API lỗi: ${errMsg.slice(0, 80)})`;
+                this.renderGradingResult(resultDiv, mockData, lessonId);
+                resultDiv.classList.add('show');
+                resultDiv.scrollIntoView({ behavior: 'smooth' });
+            } else {
+                // Tuyệt đối KHÔNG trả về kết quả 6.5 cố định cho ảnh bài làm thật khi API lỗi!
+                this.showToast(
+                    isAuthErr
+                        ? 'Google Gemini API Key trong config.js không hợp lệ (lỗi 401/403).'
+                        : `Lỗi gọi Google Gemini API: ${errMsg}`,
+                    'error'
+                );
+                this.renderGradingError(
+                    resultDiv,
+                    lessonId,
+                    isAuthErr ? 'Google Gemini API Key không hợp lệ' : 'Không thể kết nối Google Gemini AI',
+                    isAuthErr
+                        ? 'API Key trong tệp <code>js/config.js</code> bị từ chối hoặc đã hết hạn. Vui lòng kiểm tra lại cấu hình rồi bấm thử lại.'
+                        : `Chi tiết lỗi: <code>${errMsg.replace(/</g, '&lt;').slice(0, 260)}</code>`
+                );
+                resultDiv.classList.add('show');
+                resultDiv.scrollIntoView({ behavior: 'smooth' });
+            }
         }
     },
 
     // Gọi Google Gemini API phân tích và chấm điểm nhiều ảnh bài làm
     async callAIAPI(images, lessonId, key) {
         const promptText = `
-Bạn là Trưởng ban Giám khảo chuyên chấm thi học sinh giỏi và Giáo viên Toán THPT với 15 năm kinh nghiệm, am hiểu sâu sắc chương trình Toán 11 - SGK Kết nối tri thức.
-Bài học đang chấm: "${this.lessonNames[lessonId]}".
-Học sinh nộp bài làm gồm ${images.length} trang/ảnh. Hãy phân tích kỹ lưỡng TOÀN BỘ các trang ảnh bài làm để đưa ra kết quả chấm chính xác, khách quan, phân hóa rõ rệt.
+Bạn là Giáo viên Toán THPT chuyên chấm bài tự luận Hình học không gian lớp 11 (SGK Kết nối tri thức - Chương IV).
+Bài học hiện tại: "${this.lessonNames[lessonId]}".
+Học sinh nộp ${images.length} trang ảnh bài làm.
 
-QUY TẮC CHẤM ĐIỂM CHẶT CHẼ THEO 4 TIÊU CHÍ (Thang điểm 10):
-1. Trình bày & Hình vẽ (Tối đa 2.0 điểm):
-   - 1.75 - 2.0: Hình vẽ chuẩn xác, nét đứt đối với đường khuất và nét liền đối với đường nhìn thấy, tên đỉnh rõ ràng.
-   - 1.0 - 1.5: Vẽ hình tạm được nhưng nét vẽ cẩu thả, hoặc nhầm lẫn 1 vài nét đứt/liền.
-   - 0.0 - 0.75: Vẽ sai bản chất hình học không gian, nét vẽ lộn xộn hoặc không vẽ hình.
-2. Áp dụng định lí & Kiến thức SGK (Tối đa 4.0 điểm):
-   - 3.5 - 4.0: Đúng định lý, nêu ĐẦY ĐỦ các điều kiện giả thiết bắt buộc (Ví dụ: d ⊄ (α), a ⊂ (α), d // a => d // (α)).
-   - 2.0 - 3.0: Nhớ định lý nhưng thiếu điều kiện tiên quyết (như quên kiểm tra đường thẳng không nằm trong mặt phẳng).
-   - 0.0 - 1.5: Áp dụng sai định lý, kiến thức mơ hồ, ngộ nhận tính chất.
-3. Lập luận logic & Biến đổi (Tối đa 2.0 điểm):
-   - 1.75 - 2.0: Các bước suy luận có căn cứ, mạch lạc từ giả thiết đến kết luận.
-   - 1.0 - 1.5: Lập luận nhảy cóc, thiếu căn cứ ở một số bước.
-   - 0.0 - 0.75: Lập luận luẩn quẩn, ngộ nhận điều phải chứng minh.
-4. Kết quả & Kết luận (Tối đa 2.0 điểm):
-   - 1.75 - 2.0: Kết luận đúng câu hỏi đề bài, có ghi "(đpcm)" hoặc đáp số chính xác.
-   - 1.0 - 1.5: Kết luận chưa hoàn chỉnh hoặc tính toán nhầm số liệu cuối cùng.
-   - 0.0 - 0.75: Không có kết luận hoặc kết luận sai hoàn toàn.
+YÊU CẦU ĐỌC ẢNH VÀ CHẤM ĐIỂM ĐỘC LẬP, CHÍNH XÁC:
+1. Đọc kỹ NỘI DUNG THỰC TẾ trên từng trang ảnh (chữ viết tay, đề bài, các bước chứng minh, hình vẽ, nét đứt/nét liền). Tóm tắt ngắn những gì bạn thực sự thấy trong ảnh vào trường "detectedWork".
+2. Đánh giá độc lập theo đúng nội dung bài làm trong ảnh dựa trên 4 tiêu chí (tổng 10.0 điểm, làm tròn từng tiêu chí đến 0.25):
+   - Tiêu chí 1: "Trình bày & Hình vẽ" (tối đa 2.0đ) — kiểm tra hình vẽ, quy ước nét đứt/nét liền, ký hiệu đỉnh, bố cục. Nếu không có hình vẽ thì tối đa 0.75đ.
+   - Tiêu chí 2: "Kiến thức & Định lí SGK" (tối đa 4.0đ) — kiểm tra áp dụng đúng định lí và đủ điều kiện cần (ví dụ: d ⊄ (α), hai đường cắt nhau trong mặt phẳng...).
+   - Tiêu chí 3: "Lập luận logic & Biến đổi" (tối đa 2.0đ) — kiểm tra mạch suy luận chặt chẽ, không nhảy cóc, không ngộ nhận.
+   - Tiêu chí 4: "Kết quả & Kết luận" (tối đa 2.0đ) — kiểm tra kết luận đúng yêu cầu đề bài.
+3. QUAN TRỌNG:
+   - Điểm số và nhận xét PHẢI phản ánh ĐÚNG bài làm trong ảnh này, phân hóa rõ ràng từ 0.0 đến 10.0.
+   - Nếu ảnh mờ không đọc được, ảnh trắng, hoặc KHÔNG phải bài làm môn Toán: chấm điểm thấp (0.0 - 1.5đ) và ghi rõ trong "detectedWork" và "overallComment" những gì thực tế thấy trong ảnh.
+   - KHÔNG sao chép hay lặp lại một khuôn mẫu điểm/nhận xét cố định.
+   - Trường "totalScore" BẮT BUỘC bằng tổng 4 điểm thành phần.
+   - Trường "status" của mỗi tiêu chí: "good" nếu score >= 0.8 * maxScore, "warning" nếu >= 0.5 * maxScore, "error" nếu < 0.5 * maxScore.
 
-CHÚ Ý QUAN TRỌNG VỀ ĐIỂM SỐ:
-- TUYỆT ĐỐI KHÔNG CHẤM MẶC ĐỊNH 9.0 HAY 9.25 CHO MỌI BÀI.
-- Nếu học sinh nộp ảnh trắng, ảnh không phải bài toán hình, hoặc giải sai: Hãy cho điểm thấp tương ứng (0 - 4 điểm).
-- Điểm tổng "totalScore" BẮT BUỘC bằng tổng điểm của 4 tiêu chí thành phần (làm tròn đến 0.25).
-- Mỗi tiêu chí phải có trường "status": "good" (điểm >= 80% tối đa), "warning" (50% - 79%), "error" (< 50%).
-
-Bắt buộc trả về DUY NHẤT định dạng JSON thuần túy (không bọc trong \`\`\`json, không thêm chữ nào ngoài JSON):
+Chỉ trả về JSON thuần hợp lệ đúng cấu trúc sau (không thêm markdown hay giải thích ngoài JSON):
 {
-    "totalScore": 7.5,
+    "detectedWork": "<tóm tắt ngắn gọn đề bài và các bước học sinh thực sự viết/vẽ trong ảnh>",
+    "totalScore": <tổng điểm từ 0 đến 10>,
     "criteria": [
-        {"name": "Trình bày & Hình vẽ", "score": 1.75, "maxScore": 2.0, "comment": "Hình vẽ rõ ràng, nét đứt thể hiện đúng quy ước.", "status": "good"},
-        {"name": "Kiến thức & Định lí SGK", "score": 2.5, "maxScore": 4.0, "comment": "Học sinh quên ghi điều kiện đường thẳng không nằm trong mặt phẳng.", "status": "warning"},
-        {"name": "Lập luận logic & Biến đổi", "score": 1.5, "maxScore": 2.0, "comment": "Lập luận khá tốt nhưng còn bước trung gian chưa giải thích.", "status": "warning"},
-        {"name": "Kết quả & Kết luận", "score": 1.75, "maxScore": 2.0, "comment": "Kết luận đúng trọng tâm câu hỏi đề bài.", "status": "good"}
+        {"name": "Trình bày & Hình vẽ", "score": <số từ 0 đến 2>, "maxScore": 2.0, "comment": "<nhận xét cụ thể về hình vẽ và trình bày trong ảnh>", "status": "good|warning|error"},
+        {"name": "Kiến thức & Định lí SGK", "score": <số từ 0 đến 4>, "maxScore": 4.0, "comment": "<nhận xét cụ thể về định lí và điều kiện học sinh đã dùng/thiếu>", "status": "good|warning|error"},
+        {"name": "Lập luận logic & Biến đổi", "score": <số từ 0 đến 2>, "maxScore": 2.0, "comment": "<nhận xét cụ thể về các bước suy luận trong bài>", "status": "good|warning|error"},
+        {"name": "Kết quả & Kết luận", "score": <số từ 0 đến 2>, "maxScore": 2.0, "comment": "<nhận xét cụ thể về kết luận của học sinh>", "status": "good|warning|error"}
     ],
-    "overallComment": "Nhận xét tổng quan về bài làm của học sinh qua các trang...",
+    "overallComment": "<nhận xét tổng quan riêng cho bài làm này>",
     "diagnostics": [
-        "Chỉ rõ bước giải đúng...",
-        "Chỉ rõ chỗ sai sót hoặc thiếu điều kiện..."
+        "<điểm làm đúng cụ thể trong ảnh>",
+        "<lỗi sai hoặc thiếu sót cụ thể cần sửa trong ảnh>"
     ],
-    "mathSafeQuestion": "Câu hỏi đào sâu tư duy gợi mở cho học sinh...",
-    "detailedSolution": "Lời giải mẫu hoàn chỉnh chuẩn sư phạm..."
+    "mathSafeQuestion": "<1 câu hỏi gợi mở tư duy bám sát đúng bài toán trong ảnh>",
+    "detailedSolution": "<lời giải mẫu chuẩn sư phạm cho đúng bài toán trong ảnh>"
 }
-        `;
+        `.trim();
 
-        const selectedModel = (window.CONFIG && (window.CONFIG.MODEL || window.CONFIG.GEMINI_MODEL)) || 'gemini-3.5-flash';
+        const modelsToTry = (window.CONFIG && Array.isArray(window.CONFIG.FALLBACK_MODELS) && window.CONFIG.FALLBACK_MODELS.length > 0)
+            ? window.CONFIG.FALLBACK_MODELS
+            : [(window.CONFIG && (window.CONFIG.MODEL || window.CONFIG.GEMINI_MODEL)) || 'gemini-2.5-flash', 'gemini-2.0-flash'];
+
+        const nativeBase = (window.CONFIG && window.CONFIG.GEMINI_NATIVE_BASE) || 'https://generativelanguage.googleapis.com/v1beta';
         const apiBase = (window.CONFIG && (window.CONFIG.BASE_URL || window.CONFIG.GEMINI_ENDPOINT)) || 'https://generativelanguage.googleapis.com/v1beta/openai';
-        const endpoint = `${apiBase.replace(/\/+$/, '')}/chat/completions`;
+        const isGoogleEndpoint = apiBase.includes('generativelanguage.googleapis.com');
 
-        // Đính kèm tất cả các ảnh vào mảng content của OpenAI API
-        const userContent = [
-            { type: 'text', text: promptText },
-            ...images.map((img, idx) => ({
-                type: 'image_url',
-                image_url: {
-                    url: img.dataUrl.startsWith('data:') ? img.dataUrl : `data:image/jpeg;base64,${img.dataUrl}`
-                }
-            }))
-        ];
+        let textResp = '';
 
-        const response = await fetch(endpoint, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${key}`
-            },
-            body: JSON.stringify({
-                model: selectedModel,
-                messages: [
-                    {
-                        role: 'user',
-                        content: userContent
+        if (isGoogleEndpoint) {
+            // Gọi trực tiếp Google Gemini Native REST API (ổn định hơn cho đa ảnh + ép JSON chuẩn)
+            const parts = [{ text: promptText }];
+            images.forEach(img => {
+                const raw = img.dataUrl || '';
+                const mimeMatch = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+                const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+                const base64Data = raw.includes(',') ? raw.split(',')[1] : raw;
+                parts.push({
+                    inline_data: {
+                        mime_type: mimeType,
+                        data: base64Data
                     }
-                ],
-                temperature: 0.2
-            })
-        });
+                });
+            });
 
-        if (!response.ok) {
-            const errBody = await response.text();
-            throw new Error(`HTTP ${response.status}: ${errBody}`);
+            let lastErr = null;
+            for (const modelName of modelsToTry) {
+                const url = `${nativeBase.replace(/\/+$/, '')}/models/${modelName}:generateContent?key=${encodeURIComponent(key)}`;
+                const response = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        contents: [{ role: 'user', parts }],
+                        generationConfig: {
+                            temperature: 0.2,
+                            responseMimeType: 'application/json'
+                        }
+                    })
+                });
+
+                if (response.ok) {
+                    const data = await response.json();
+                    textResp = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim() || '';
+                    if (textResp) break;
+                    throw new Error('Gemini không trả về nội dung chấm điểm.');
+                }
+
+                const errBody = await response.text();
+                lastErr = new Error(`HTTP ${response.status}: ${errBody}`);
+                if (![404, 429, 500, 503].includes(response.status)) throw lastErr;
+            }
+            if (!textResp) throw lastErr || new Error('Không thể gọi Google Gemini API.');
+        } else {
+            // Endpoint OpenAI-compatible tùy chỉnh
+            const endpoint = `${apiBase.replace(/\/+$/, '')}/chat/completions`;
+            const userContent = [
+                { type: 'text', text: promptText },
+                ...images.map(img => ({
+                    type: 'image_url',
+                    image_url: {
+                        url: img.dataUrl.startsWith('data:') ? img.dataUrl : `data:image/jpeg;base64,${img.dataUrl}`
+                    }
+                }))
+            ];
+
+            const response = await fetch(endpoint, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${key}`
+                },
+                body: JSON.stringify({
+                    model: modelsToTry[0],
+                    messages: [{ role: 'user', content: userContent }],
+                    temperature: 0.2
+                })
+            });
+
+            if (!response.ok) {
+                const errBody = await response.text();
+                throw new Error(`HTTP ${response.status}: ${errBody}`);
+            }
+
+            const data = await response.json();
+            textResp = data.choices[0].message.content;
         }
-
-        const data = await response.json();
-        const textResp = data.choices[0].message.content;
 
         // Xử lý chuỗi JSON sạch
         const cleaned = textResp.replace(/```json/gi, '').replace(/```/g, '').trim();
         const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
-        let parsed = null;
-        if (jsonMatch) {
-            parsed = JSON.parse(jsonMatch[0]);
-        } else {
-            parsed = JSON.parse(cleaned);
-        }
+        const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : JSON.parse(cleaned);
 
-        // Tự động tính toán lại totalScore chuẩn xác bằng tổng các tiêu chí để tránh AI tính nhẩm sai
+        // Chuẩn hóa điểm tổng và trạng thái từng tiêu chí
         if (Array.isArray(parsed.criteria)) {
-            const calculatedTotal = parsed.criteria.reduce((sum, c) => sum + (parseFloat(c.score) || 0), 0);
-            parsed.totalScore = parseFloat(calculatedTotal.toFixed(2));
+            parsed.criteria = parsed.criteria.map(c => {
+                const max = parseFloat(c.maxScore) || 2.0;
+                const sc = Math.max(0, Math.min(max, parseFloat(c.score) || 0));
+                const ratio = max > 0 ? sc / max : 0;
+                return {
+                    ...c,
+                    score: parseFloat(sc.toFixed(2)),
+                    maxScore: max,
+                    status: ratio >= 0.8 ? 'good' : (ratio >= 0.5 ? 'warning' : 'error')
+                };
+            });
+            const calculatedTotal = parsed.criteria.reduce((sum, c) => sum + c.score, 0);
+            parsed.totalScore = parseFloat(Math.min(10, calculatedTotal).toFixed(2));
         }
 
         return parsed;
+    },
+
+    // Hiển thị thông báo lỗi rõ ràng kèm nút thử lại khi gọi AI thất bại
+    renderGradingError(container, lessonId, title, description) {
+        container.innerHTML = `
+            <div style="background:rgba(239, 68, 68, 0.06); border:1.5px solid rgba(239, 68, 68, 0.35); border-radius:14px; padding:24px; text-align:left;">
+                <div style="display:flex; align-items:flex-start; gap:14px;">
+                    <div style="width:42px; height:42px; border-radius:10px; background:rgba(239,68,68,0.14); color:#dc2626; display:flex; align-items:center; justify-content:center; font-size:20px; flex-shrink:0;">
+                        <i class="fas fa-exclamation-triangle"></i>
+                    </div>
+                    <div style="flex:1;">
+                        <h3 style="margin:0 0 8px 0; color:#dc2626; font-size:18px;">${title}</h3>
+                        <p style="margin:0 0 14px 0; color:var(--text); font-size:14.5px; line-height:1.6;">${description}</p>
+                        <button type="button" class="btn-grade" id="btn-inline-retry-${lessonId}" style="margin:0; padding:10px 18px;">
+                            <i class="fas fa-sync-alt"></i> Thử chấm lại
+                        </button>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        const btnRetry = container.querySelector(`#btn-inline-retry-${lessonId}`);
+        if (btnRetry) {
+            btnRetry.onclick = () => {
+                this.startGrading(lessonId);
+            };
+        }
     },
 
     // Giữ hàm callGeminiAPI để tương thích ngược
@@ -786,9 +905,22 @@ Bắt buộc trả về DUY NHẤT định dạng JSON thuần túy (không bọ
     renderGradingResult(container, data, lessonId) {
         const radius = 55;
         const circumference = 2 * Math.PI * radius;
-        const scorePercent = (data.totalScore / 10);
+        const scorePercent = Math.max(0, Math.min(1, (parseFloat(data.totalScore) || 0) / 10));
         const strokeOffset = circumference - (circumference * scorePercent);
         const images = this.uploadedImages[lessonId] || [];
+        const isAI = data.gradingSource === 'ai';
+        const sourceLabel = isAI
+            ? `Chấm điểm trực tiếp bởi <strong>Google Gemini AI</strong> (${images.length} trang bài làm được phân tích)`
+            : `<strong>${data.sourceNote || 'Chế độ mô phỏng bài mẫu (Offline)'}</strong>`;
+
+        const detectedWorkHtml = data.detectedWork ? `
+            <div style="background:rgba(37, 99, 235, 0.06); border:1px solid rgba(37, 99, 235, 0.22); border-radius:var(--radius); padding:14px 18px; margin-bottom:18px; text-align:left;">
+                <h4 style="font-size:14px; color:var(--primary); margin:0 0 6px 0;">
+                    <i class="fas fa-eye"></i> Nội dung AI đọc được từ ảnh bài làm của bạn:
+                </h4>
+                <p style="margin:0; font-size:13.5px; color:var(--text); line-height:1.6;">${data.detectedWork}</p>
+            </div>
+        ` : '';
 
         container.innerHTML = `
             <div class="score-circle-container">
@@ -804,14 +936,16 @@ Bắt buộc trả về DUY NHẤT định dạng JSON thuần túy (không bọ
                     </div>
                 </div>
                 <h3 style="margin-top:16px; font-size:20px; color:var(--text);">Phiếu Đánh Giá Chi Tiết</h3>
-                <p style="color:var(--text-secondary); font-size:14px;">
-                    Chấm điểm bởi <strong>Google Gemini AI</strong> (${images.length} trang bài làm được phân tích)
+                <p style="color:${isAI ? 'var(--text-secondary)' : '#b45309'}; font-size:14px;">
+                    ${sourceLabel}
                 </p>
             </div>
 
+            ${detectedWorkHtml}
+
             <!-- 4 Tiêu chí -->
             <div class="criteria-cards">
-                ${data.criteria.map(c => `
+                ${(data.criteria || []).map(c => `
                     <div class="criteria-card ${c.status || 'good'}">
                         <div class="criteria-name">${c.name}</div>
                         <div class="criteria-score">${c.score} <span style="font-size:14px; font-weight:normal; color:var(--text-secondary);">/ ${c.maxScore}đ</span></div>
@@ -823,14 +957,14 @@ Bắt buộc trả về DUY NHẤT định dạng JSON thuần túy (không bọ
             <!-- Nhận xét tổng quan -->
             <div class="overall-comment">
                 <h4><i class="fas fa-clipboard-check" style="color:var(--primary);"></i> Nhận xét của Giám khảo AI:</h4>
-                <p>${data.overallComment}</p>
+                <p>${data.overallComment || ''}</p>
             </div>
 
             <!-- Chẩn đoán & Gợi ý -->
             <div class="suggestions-section">
                 <h4><i class="fas fa-lightbulb"></i> Chẩn đoán bước giải & Lưu ý sư phạm:</h4>
                 <ul>
-                    ${data.diagnostics.map(d => `<li>${d}</li>`).join('')}
+                    ${(data.diagnostics || []).map(d => `<li>${d}</li>`).join('')}
                 </ul>
             </div>
 
