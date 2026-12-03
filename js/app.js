@@ -29,6 +29,7 @@ const App = {
 
     init() {
         this.setupTheme();
+        this.setupApiSettings();
         this.setupMainTabs();
         this.setupSubTabs();
         this.setupChatbot();
@@ -79,6 +80,250 @@ const App = {
             icon.className = 'fas fa-moon';
             icon.style.color = '';
         }
+    },
+
+    // =========================================================================
+    // CẬP NHẬT API KEY / MODEL / ENDPOINT (GÓC PHẢI TRÊN CÙNG)
+    // =========================================================================
+    setupApiSettings() {
+        const btnOpen = document.getElementById('btn-api-settings');
+        const modal = document.getElementById('api-settings-modal');
+        if (!btnOpen || !modal || !window.CONFIG) return;
+
+        const btnClose = document.getElementById('btn-close-api-modal');
+        const btnSave = document.getElementById('btn-save-api');
+        const btnReset = document.getElementById('btn-reset-api');
+        const btnTest = document.getElementById('btn-test-api');
+        const btnToggleVis = document.getElementById('btn-toggle-api-key');
+
+        const providerSelect = document.getElementById('api-provider-select');
+        const keyInput = document.getElementById('api-key-input');
+        const modelInput = document.getElementById('api-model-input');
+        const baseUrlInput = document.getElementById('api-baseurl-input');
+        const testStatus = document.getElementById('api-test-status');
+
+        const closeModal = () => {
+            modal.style.display = 'none';
+            if (testStatus) testStatus.style.display = 'none';
+        };
+
+        const openModal = () => {
+            const custom = window.CONFIG.getCustomConfig();
+            const provider = window.CONFIG.getEffectiveProvider();
+            providerSelect.value = provider;
+            keyInput.value = custom.apiKey || '';
+            keyInput.type = 'password';
+            if (btnToggleVis) btnToggleVis.innerHTML = '<i class="fas fa-eye"></i>';
+            modelInput.value = window.CONFIG.getEffectiveModel();
+            baseUrlInput.value = window.CONFIG.getEffectiveBaseUrl();
+            if (testStatus) testStatus.style.display = 'none';
+
+            this.renderApiModelChips(provider, modelInput.value);
+            this.updateApiCurrentSummary();
+            modal.style.display = 'flex';
+        };
+
+        // Cho phép nơi khác (như thông báo lỗi chấm điểm) mở thẳng modal
+        window.openApiSettingsModal = openModal;
+
+        btnOpen.onclick = openModal;
+        if (btnClose) btnClose.onclick = closeModal;
+        modal.onclick = (e) => {
+            if (e.target === modal) closeModal();
+        };
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && modal.style.display === 'flex') closeModal();
+        });
+
+        if (btnToggleVis) {
+            btnToggleVis.onclick = () => {
+                const isPwd = keyInput.type === 'password';
+                keyInput.type = isPwd ? 'text' : 'password';
+                btnToggleVis.innerHTML = isPwd ? '<i class="fas fa-eye-slash"></i>' : '<i class="fas fa-eye"></i>';
+            };
+        }
+
+        if (providerSelect) {
+            providerSelect.onchange = () => {
+                const preset = window.CONFIG.PRESETS && window.CONFIG.PRESETS[providerSelect.value];
+                if (preset) {
+                    if (preset.baseUrl) baseUrlInput.value = preset.baseUrl;
+                    if (preset.defaultModel) modelInput.value = preset.defaultModel;
+                }
+                this.renderApiModelChips(providerSelect.value, modelInput.value);
+                if (testStatus) testStatus.style.display = 'none';
+            };
+        }
+
+        if (modelInput) {
+            modelInput.oninput = () => {
+                this.renderApiModelChips(providerSelect.value, modelInput.value);
+            };
+        }
+
+        if (btnSave) {
+            btnSave.onclick = () => {
+                const baseUrl = baseUrlInput.value.trim();
+                const model = modelInput.value.trim();
+                const apiKey = keyInput.value.trim();
+                const provider = providerSelect.value;
+
+                if (!baseUrl) {
+                    if (typeof window.showToast === 'function') window.showToast('Vui lòng nhập Base URL hợp lệ!', 'error');
+                    return;
+                }
+                if (!model) {
+                    if (typeof window.showToast === 'function') window.showToast('Vui lòng nhập tên Model AI!', 'error');
+                    return;
+                }
+
+                window.CONFIG.saveCustomConfig({ apiKey, model, baseUrl, provider });
+                if (window.Grading) {
+                    window.Grading.apiKey = window.CONFIG.getEffectiveApiKey();
+                }
+                this.updateApiHeaderBadge();
+                closeModal();
+                if (typeof window.showToast === 'function') {
+                    window.showToast(`Đã cập nhật API (${model}) thành công!`, 'info');
+                }
+            };
+        }
+
+        if (btnReset) {
+            btnReset.onclick = () => {
+                window.CONFIG.resetCustomConfig();
+                if (window.Grading) {
+                    window.Grading.apiKey = window.CONFIG.getEffectiveApiKey();
+                }
+                providerSelect.value = window.CONFIG.getEffectiveProvider();
+                keyInput.value = '';
+                modelInput.value = window.CONFIG.getEffectiveModel();
+                baseUrlInput.value = window.CONFIG.getEffectiveBaseUrl();
+                this.renderApiModelChips(providerSelect.value, modelInput.value);
+                this.updateApiCurrentSummary();
+                this.updateApiHeaderBadge();
+                if (testStatus) testStatus.style.display = 'none';
+                if (typeof window.showToast === 'function') {
+                    window.showToast('Đã khôi phục cấu hình API mặc định!', 'info');
+                }
+            };
+        }
+
+        if (btnTest) {
+            btnTest.onclick = async () => {
+                const testKey = keyInput.value.trim() || window.CONFIG.getEffectiveApiKey();
+                const testModel = modelInput.value.trim() || window.CONFIG.getEffectiveModel();
+                const testBase = baseUrlInput.value.trim() || window.CONFIG.getEffectiveBaseUrl();
+
+                if (!testKey) {
+                    this.showApiTestStatus('error', 'Chưa có API Key để kiểm tra.');
+                    return;
+                }
+
+                btnTest.disabled = true;
+                this.showApiTestStatus('testing', `<i class="fas fa-spinner fa-spin"></i> Đang kiểm tra kết nối tới <strong>${testModel}</strong>...`);
+
+                try {
+                    const isGoogle = testBase.includes('generativelanguage.googleapis.com');
+                    let resp;
+                    if (isGoogle) {
+                        const nativeBase = window.CONFIG.GEMINI_NATIVE_BASE || 'https://generativelanguage.googleapis.com/v1beta';
+                        const url = `${nativeBase.replace(/\/+$/, '')}/models/${encodeURIComponent(testModel)}:generateContent?key=${encodeURIComponent(testKey)}`;
+                        resp = await fetch(url, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                contents: [{ role: 'user', parts: [{ text: 'Reply OK' }] }],
+                                generationConfig: { maxOutputTokens: 8 }
+                            })
+                        });
+                    } else {
+                        const url = `${testBase.replace(/\/+$/, '')}/chat/completions`;
+                        resp = await fetch(url, {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'Authorization': `Bearer ${testKey}`
+                            },
+                            body: JSON.stringify({
+                                model: testModel,
+                                messages: [{ role: 'user', content: 'Reply OK' }],
+                                max_tokens: 8
+                            })
+                        });
+                    }
+
+                    if (resp.ok) {
+                        this.showApiTestStatus('success', `<i class="fas fa-check-circle"></i> Kết nối thành công! Model <strong>${testModel}</strong> sẵn sàng hoạt động.`);
+                    } else {
+                        const errText = await resp.text();
+                        let hint = '';
+                        if (resp.status === 429) hint = ' (Hết quota / quá giới hạn lượt gọi)';
+                        else if (resp.status === 401 || resp.status === 403) hint = ' (API Key không hợp lệ hoặc không có quyền)';
+                        else if (resp.status === 404) hint = ' (Không tìm thấy tên model này)';
+                        this.showApiTestStatus('error', `<i class="fas fa-exclamation-triangle"></i> Lỗi HTTP ${resp.status}${hint}: ${errText.replace(/</g, '&lt;').slice(0, 180)}`);
+                    }
+                } catch (err) {
+                    this.showApiTestStatus('error', `<i class="fas fa-exclamation-triangle"></i> Lỗi mạng / CORS: ${(err.message || err).toString().replace(/</g, '&lt;')}`);
+                } finally {
+                    btnTest.disabled = false;
+                }
+            };
+        }
+
+        this.updateApiHeaderBadge();
+    },
+
+    renderApiModelChips(provider, activeModel) {
+        const container = document.getElementById('api-model-chips');
+        const modelInput = document.getElementById('api-model-input');
+        if (!container || !window.CONFIG || !window.CONFIG.PRESETS) return;
+        const preset = window.CONFIG.PRESETS[provider];
+        const models = (preset && Array.isArray(preset.models)) ? preset.models : [];
+        if (models.length === 0) {
+            container.innerHTML = '';
+            return;
+        }
+        container.innerHTML = models.map(m =>
+            `<button type="button" class="api-model-chip ${m === activeModel ? 'active' : ''}" data-model="${m}">${m}</button>`
+        ).join('');
+        container.querySelectorAll('.api-model-chip').forEach(chip => {
+            chip.onclick = () => {
+                if (modelInput) modelInput.value = chip.dataset.model;
+                this.renderApiModelChips(provider, chip.dataset.model);
+            };
+        });
+    },
+
+    updateApiCurrentSummary() {
+        const summary = document.getElementById('api-current-summary');
+        if (!summary || !window.CONFIG) return;
+        const isCustom = window.CONFIG.isUsingCustomConfig();
+        const model = window.CONFIG.getEffectiveModel();
+        const key = window.CONFIG.getEffectiveApiKey();
+        const masked = key ? `${key.slice(0, 6)}••••${key.slice(-4)}` : 'Chưa có key';
+        summary.innerHTML = isCustom
+            ? `Đang dùng <strong>API tùy chỉnh</strong> · Model: <code>${model}</code> · Key: <code>${masked}</code>`
+            : `Đang dùng <strong>API mặc định</strong> · Model: <code>${model}</code> · Key: <code>${masked}</code>`;
+    },
+
+    updateApiHeaderBadge() {
+        const btn = document.getElementById('btn-api-settings');
+        if (!btn || !window.CONFIG) return;
+        const isCustom = window.CONFIG.isUsingCustomConfig();
+        const model = window.CONFIG.getEffectiveModel();
+        btn.classList.toggle('is-custom', isCustom);
+        btn.title = isCustom
+            ? `API tùy chỉnh đang bật (${model}) — Bấm để thay đổi`
+            : `Đang dùng API mặc định (${model}) — Bấm để cập nhật`;
+    },
+
+    showApiTestStatus(type, html) {
+        const el = document.getElementById('api-test-status');
+        if (!el) return;
+        el.className = `api-test-status ${type}`;
+        el.innerHTML = html;
+        el.style.display = 'block';
     },
 
     // =========================================================================
@@ -742,12 +987,16 @@ QUY TẮC BẮT BUỘC (TUYỆT ĐỐI KHÔNG VI PHẠM):
 5. Nếu học sinh hỏi "ai tạo ra bạn", trả lời: "Tôi được tạo ra bởi nhóm nghiên cứu".
         `.trim();
 
-        const modelsToTry = (window.CONFIG && Array.isArray(window.CONFIG.FALLBACK_MODELS) && window.CONFIG.FALLBACK_MODELS.length > 0)
-            ? window.CONFIG.FALLBACK_MODELS
-            : [(window.CONFIG && (window.CONFIG.MODEL || window.CONFIG.GEMINI_MODEL)) || 'gemini-2.5-flash', 'gemini-2.0-flash'];
+        const modelsToTry = (window.CONFIG && typeof window.CONFIG.getEffectiveFallbackModels === 'function')
+            ? window.CONFIG.getEffectiveFallbackModels()
+            : ((window.CONFIG && Array.isArray(window.CONFIG.FALLBACK_MODELS) && window.CONFIG.FALLBACK_MODELS.length > 0)
+                ? window.CONFIG.FALLBACK_MODELS
+                : [(window.CONFIG && (window.CONFIG.MODEL || window.CONFIG.GEMINI_MODEL)) || 'gemini-2.5-flash', 'gemini-2.0-flash']);
 
         const nativeBase = (window.CONFIG && window.CONFIG.GEMINI_NATIVE_BASE) || 'https://generativelanguage.googleapis.com/v1beta';
-        const apiBase = (window.CONFIG && (window.CONFIG.BASE_URL || window.CONFIG.GEMINI_ENDPOINT)) || 'https://generativelanguage.googleapis.com/v1beta/openai';
+        const apiBase = (window.CONFIG && typeof window.CONFIG.getEffectiveBaseUrl === 'function')
+            ? window.CONFIG.getEffectiveBaseUrl()
+            : ((window.CONFIG && (window.CONFIG.BASE_URL || window.CONFIG.GEMINI_ENDPOINT)) || 'https://generativelanguage.googleapis.com/v1beta/openai');
         const isGoogleEndpoint = apiBase.includes('generativelanguage.googleapis.com');
 
         // Chuẩn bị lịch sử hội thoại cho Gemini Native REST API

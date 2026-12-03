@@ -40,6 +40,11 @@
                     </div>
                 </div>
                 <div class="header-actions">
+                    <button id="btn-api-settings" class="btn-api-settings" title="Cập nhật API Key & Model AI">
+                        <span class="api-status-dot" id="api-status-dot"></span>
+                        <i class="fas fa-key"></i>
+                        <span class="api-btn-label">Cập nhật API</span>
+                    </button>
                     <button id="theme-toggle" class="btn-icon" title="Đổi giao diện">
                         <i class="fas fa-moon"></i>
                     </button>
@@ -598,6 +603,74 @@
             <div class="crop-modal-footer">
                 <button type="button" id="btn-cancel-crop" class="btn-cancel-crop">Hủy bỏ</button>
                 <button type="button" id="btn-apply-crop" class="btn-apply-crop"><i class="fas fa-check"></i> Xác nhận cắt ảnh</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- API Settings Modal -->
+    <div id="api-settings-modal" class="api-modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="api-modal-title">
+        <div class="api-modal-content">
+            <div class="api-modal-header">
+                <div class="api-modal-title" id="api-modal-title">
+                    <i class="fas fa-sliders-h"></i>
+                    <span>Cập nhật cấu hình AI API</span>
+                </div>
+                <button type="button" id="btn-close-api-modal" class="btn-close-api-modal" title="Đóng">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="api-modal-body">
+                <div class="api-current-badge" id="api-current-badge">
+                    <i class="fas fa-circle-info"></i>
+                    <span id="api-current-summary">Đang dùng cấu hình mặc định</span>
+                </div>
+
+                <div class="api-form-group">
+                    <label for="api-provider-select"><i class="fas fa-server"></i> Nhà cung cấp (Preset nhanh)</label>
+                    <select id="api-provider-select" class="api-input">
+                        <option value="gemini">Google Gemini (Native)</option>
+                        <option value="openrouter">OpenRouter (Đa model, có gói miễn phí)</option>
+                        <option value="groq">Groq (Tốc độ cao, quota rộng)</option>
+                        <option value="custom">Custom OpenAI-compatible Endpoint</option>
+                    </select>
+                </div>
+
+                <div class="api-form-group">
+                    <label for="api-key-input"><i class="fas fa-key"></i> API Key</label>
+                    <div class="api-key-input-wrap">
+                        <input type="password" id="api-key-input" class="api-input" placeholder="Dán API Key mới (để trống để giữ mặc định)..." autocomplete="off">
+                        <button type="button" id="btn-toggle-api-key" class="btn-toggle-key-vis" title="Hiện / Ẩn API Key">
+                            <i class="fas fa-eye"></i>
+                        </button>
+                    </div>
+                    <small class="api-help-text">Lưu cục bộ trên trình duyệt này (<code>localStorage</code>), áp dụng ngay cho cả <strong>Chatbot AI</strong> và <strong>Chấm điểm tự luận</strong>.</small>
+                </div>
+
+                <div class="api-form-group">
+                    <label for="api-model-input"><i class="fas fa-microchip"></i> Model AI chính</label>
+                    <input type="text" id="api-model-input" class="api-input" placeholder="Ví dụ: gemini-2.5-flash" autocomplete="off">
+                    <div class="api-model-chips" id="api-model-chips"></div>
+                </div>
+
+                <div class="api-form-group">
+                    <label for="api-baseurl-input"><i class="fas fa-link"></i> Base URL (Endpoint)</label>
+                    <input type="text" id="api-baseurl-input" class="api-input" placeholder="https://generativelanguage.googleapis.com/v1beta/openai" autocomplete="off">
+                </div>
+
+                <div id="api-test-status" class="api-test-status" style="display:none;"></div>
+            </div>
+            <div class="api-modal-footer">
+                <button type="button" id="btn-reset-api" class="btn-api-secondary" title="Xóa cấu hình tùy chỉnh và quay lại mặc định">
+                    <i class="fas fa-rotate-left"></i> Mặc định
+                </button>
+                <div class="api-modal-footer-right">
+                    <button type="button" id="btn-test-api" class="btn-api-test">
+                        <i class="fas fa-plug"></i> Kiểm tra
+                    </button>
+                    <button type="button" id="btn-save-api" class="btn-api-primary">
+                        <i class="fas fa-save"></i> Lưu & Áp dụng
+                    </button>
+                </div>
             </div>
         </div>
     </div>

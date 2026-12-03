@@ -693,12 +693,16 @@ Chỉ trả về JSON thuần hợp lệ đúng cấu trúc sau (không thêm ma
 }
         `.trim();
 
-        const modelsToTry = (window.CONFIG && Array.isArray(window.CONFIG.FALLBACK_MODELS) && window.CONFIG.FALLBACK_MODELS.length > 0)
-            ? window.CONFIG.FALLBACK_MODELS
-            : [(window.CONFIG && (window.CONFIG.MODEL || window.CONFIG.GEMINI_MODEL)) || 'gemini-2.5-flash', 'gemini-2.0-flash'];
+        const modelsToTry = (window.CONFIG && typeof window.CONFIG.getEffectiveFallbackModels === 'function')
+            ? window.CONFIG.getEffectiveFallbackModels()
+            : ((window.CONFIG && Array.isArray(window.CONFIG.FALLBACK_MODELS) && window.CONFIG.FALLBACK_MODELS.length > 0)
+                ? window.CONFIG.FALLBACK_MODELS
+                : [(window.CONFIG && (window.CONFIG.MODEL || window.CONFIG.GEMINI_MODEL)) || 'gemini-2.5-flash', 'gemini-2.0-flash']);
 
         const nativeBase = (window.CONFIG && window.CONFIG.GEMINI_NATIVE_BASE) || 'https://generativelanguage.googleapis.com/v1beta';
-        const apiBase = (window.CONFIG && (window.CONFIG.BASE_URL || window.CONFIG.GEMINI_ENDPOINT)) || 'https://generativelanguage.googleapis.com/v1beta/openai';
+        const apiBase = (window.CONFIG && typeof window.CONFIG.getEffectiveBaseUrl === 'function')
+            ? window.CONFIG.getEffectiveBaseUrl()
+            : ((window.CONFIG && (window.CONFIG.BASE_URL || window.CONFIG.GEMINI_ENDPOINT)) || 'https://generativelanguage.googleapis.com/v1beta/openai');
         const isGoogleEndpoint = apiBase.includes('generativelanguage.googleapis.com');
 
         let textResp = '';
@@ -817,9 +821,14 @@ Chỉ trả về JSON thuần hợp lệ đúng cấu trúc sau (không thêm ma
                     <div style="flex:1;">
                         <h3 style="margin:0 0 8px 0; color:#dc2626; font-size:18px;">${title}</h3>
                         <p style="margin:0 0 14px 0; color:var(--text); font-size:14.5px; line-height:1.6;">${description}</p>
-                        <button type="button" class="btn-grade" id="btn-inline-retry-${lessonId}" style="margin:0; padding:10px 18px;">
-                            <i class="fas fa-sync-alt"></i> Thử chấm lại
-                        </button>
+                        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                            <button type="button" class="btn-grade" id="btn-inline-retry-${lessonId}" style="margin:0; padding:10px 18px;">
+                                <i class="fas fa-sync-alt"></i> Thử chấm lại
+                            </button>
+                            <button type="button" class="btn-change-image" id="btn-inline-open-api-${lessonId}" style="margin:0; padding:10px 18px;">
+                                <i class="fas fa-key"></i> Đổi API Key / Model
+                            </button>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -829,6 +838,15 @@ Chỉ trả về JSON thuần hợp lệ đúng cấu trúc sau (không thêm ma
         if (btnRetry) {
             btnRetry.onclick = () => {
                 this.startGrading(lessonId);
+            };
+        }
+
+        const btnOpenApi = container.querySelector(`#btn-inline-open-api-${lessonId}`);
+        if (btnOpenApi) {
+            btnOpenApi.onclick = () => {
+                if (typeof window.openApiSettingsModal === 'function') {
+                    window.openApiSettingsModal();
+                }
             };
         }
     },
